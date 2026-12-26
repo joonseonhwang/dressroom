@@ -3,6 +3,7 @@
 출처
 - 주문 규칙·옵션·가격·배송비: [context: 1000190172.mp4] 오늘의집 '큐브 맞춤제작 블라인드 시스템 드레스룸' 상품 화면 녹화(2026-12-26)
 - 모듈 가격·설치 길이 기준: [context: 1000190176.mp4] 판매자 3D 설계 사이트 cube-dress.com 화면 녹화(2026-12-26)
+- 3D 미리보기의 기둥·선반 모양: [context: 1000190176.mp4]를 보고 단순하게 그림. 칸 폭·깊이·상품 크기는 [Claude] 추정
 - 화면 구성·계산 코드: [Claude]
 - 자체 점검: 주소 끝에 #test 를 붙여 열면 영상 속 예시로 계산을 확인한다.
 -->
@@ -47,9 +48,17 @@ label.f{display:block;margin-top:10px;font-size:14px;color:#48484a}
 .row span:last-child{white-space:nowrap;font-variant-numeric:tabular-nums}
 .btn{display:block;width:100%;min-height:48px;border:0;border-radius:12px;background:#248a3d;color:#fff;font-weight:700;margin-top:10px;cursor:pointer;text-align:center;text-decoration:none;line-height:48px}
 .btn.sub{background:#e9e9ee;color:#1c1c1e}
+#view{position:relative;overflow:hidden;border-radius:12px;background:#e9edf0}
+#gl{display:block;width:100%;aspect-ratio:1;max-height:440px;touch-action:pan-y;cursor:grab}
+#tags span{position:absolute;transform:translate(-50%,-50%);background:#fff;border-radius:8px;padding:1px 7px;font-size:12px;white-space:nowrap;pointer-events:none}
+.tools{display:grid;grid-template-columns:44px 44px 1fr 1fr;gap:8px;margin-top:10px}
+.tools button{min-height:44px;border:0;border-radius:10px;background:#e9e9ee;cursor:pointer}
+#sec3d{scroll-margin-top:8px}
+#bar a{background:#e9e9ee;border-radius:10px;min-height:40px;line-height:40px;padding:0 12px;font-weight:700;color:inherit;text-decoration:none}
 textarea#out{height:300px;font-size:14px}
 #bar{position:fixed;inset:auto 0 0;background:#fff;border-top:1px solid #d1d1d6;padding:10px 16px calc(10px + env(safe-area-inset-bottom))}
 #bar div{max-width:608px;margin:auto;display:flex;justify-content:space-between;align-items:center;gap:12px}
+#barQty{font-size:14px}
 #bar b{font-size:21px;white-space:nowrap}
 @media(max-width:420px){.opt{grid-template-columns:1fr 112px}.opt>span{grid-column:1/-1}}
 </style>
@@ -76,6 +85,18 @@ textarea#out{height:300px;font-size:14px}
 <p class="hint">건조기 자리는 실제 가로보다 10cm 넉넉하게 잡으세요.</p>
 <p>주문 수량 <span class="big" id="qty"></span></p>
 <div id="sizeMsg" role="status"></div>
+</section>
+
+<section id="sec3d">
+<h2>3D 미리보기</h2>
+<p class="hint" id="empty3d"></p>
+<div id="box3d">
+<div id="view"><canvas id="gl" role="img" aria-label="드레스룸 3D 그림" tabindex="0"></canvas><div id="tags" aria-hidden="true"></div></div>
+<div class="tools"><button type="button" data-v="in" aria-label="확대">+</button><button type="button" data-v="out" aria-label="축소">−</button><button type="button" data-v="top">위에서</button><button type="button" data-v="home">처음 시점</button></div>
+<p class="hint">그림을 옆으로 밀면 돌아갑니다.</p>
+<p class="hint" id="note3d"></p>
+<p class="warn" id="left3d"></p>
+</div>
 </section>
 
 <section>
@@ -131,10 +152,10 @@ textarea#out{height:300px;font-size:14px}
 <li>도안을 받아 고칠 곳을 협의합니다. 기본 선반은 맨 위·중간·맨 아래 3개이고, 더 넣으면 추가 비용이 듭니다.</li>
 <li>시공 날짜를 정합니다. 영업일로 수도권 7~10일, 지방은 최대 20일쯤 걸립니다.</li>
 </ol>
-<p class="hint">버전 1.0.0 · 개인이 만든 계산기로 판매자 공식 앱이 아닙니다.</p>
+<p class="hint">버전 1.1.0 · 개인이 만든 계산기로 판매자 공식 앱이 아닙니다.</p>
 </section>
 </main>
-<div id="bar"><div><span id="barQty"></span><b id="barSum"></b></div></div>
+<div id="bar"><div><span id="barQty"></span><a href="#sec3d">3D</a><b id="barSum"></b></div></div>
 
 <script>
 const $ = id => document.getElementById(id);
@@ -194,6 +215,194 @@ function calc(s) {
   return { cm, qty, bqty, optMinus, lines, total: lines.reduce((a, l) => a + (l[1] || 0), 0), unknown: lines.filter(l => l[1] === null).length };
 }
 
+// ── 3D 미리보기 ── 길이는 모두 cm. x 오른쪽, y 위, z 앞쪽
+const DEPTH = 40, GAP = 220, ROOM = 200; // 추정값: 선반 깊이, 11자 벽 사이, 1자 방 깊이
+const SHELF = { 화이트:'#fbfbf8', 내추럴:'#d9b27c', 월넛:'#7a5238', 민트:'#a9d8c8', 핑크:'#efb9c4' };
+const POLE = { 화이트:'#ffffff', 블랙:'#2c2c2e', 실버:'#a4a9b0', 골드:'#c9a24e' };
+
+// 입력값을 상자 목록으로 바꾼다. 그릴 수 없으면 null
+function plan3d(s) {
+  const len = {};
+  for (const w of TYPES[s.type].walls) if (num(s.walls[w])) len[w] = num(s.walls[w]);
+  if (!Object.keys(len).length || Object.values(len).some(v => v >= 1000)) return null;
+  const W = Math.max(len.뒤쪽 || 0, len.앞쪽 || 0) || GAP, Z = Math.max(len.왼쪽 || 0, len.오른쪽 || 0) || ROOM;
+  const ceil = num(s.ceil), H = ceil >= 100 && ceil < 1000 ? ceil : 240, T = Math.min(210, H - 5), M = T / 2;
+  const at = { 뒤쪽:(u, d) => [u, d], 앞쪽:(u, d) => [u, Z - d], 왼쪽:(u, d) => [d, u], 오른쪽:(u, d) => [W - d, u] };
+  const wood = SHELF[s.shelf], metal = POLE[s.frame], glass = '#b9d6e6', dark = '#8e8e93';
+  const boxes = [], tags = [], bays = [];
+  const box = (a, b, c, face) => boxes.push({ a, b, c, face });
+  const put = (w, u0, u1, y0, y1, d0, d1, c) => {
+    const [x0, z0] = at[w](u0, d0), [x1, z1] = at[w](u1, d1);
+    box([Math.min(x0, x1), y0, Math.min(z0, z1)], [Math.max(x0, x1), y1, Math.max(z0, z1)], c);
+  };
+
+  box([0, -1, 0], [W, 0, Z], '#cfc8bd', 3);
+  const wallBox = { 뒤쪽:[[0,0,-1],[W,H,0],5], 앞쪽:[[0,0,Z],[W,H,Z+1],4], 왼쪽:[[-1,0,0],[0,H,Z],1], 오른쪽:[[W,0,0],[W+1,H,Z],0] };
+  for (const w in len) {
+    const [a, b, face] = wallBox[w];
+    box(a, b, '#dfe3e8', face); // 방 안쪽 면만 그려서 밖에서는 벽이 안 가린다
+    const side = w === '왼쪽' || w === '오른쪽';
+    const u0 = side && len.뒤쪽 ? DEPTH : 0, u1 = side && len.앞쪽 ? Math.min(len[w], Z - DEPTH) : len[w]; // 모서리는 뒤·앞쪽 벽 몫
+    const [tx, tz] = at[w](len[w] / 2, 0);
+    tags.push({ p:[tx, H, tz], text:`${w} ${len[w]}cm` });
+    if (u1 - u0 < 20) continue;
+    const n = Math.max(1, Math.round((u1 - u0) / 80)), step = (u1 - u0) / n;
+    for (let i = 0; i <= n; i++) { const u = Math.min(Math.max(u0 + i * step, u0 + 1.5), u1 - 1.5); put(w, u - 1.5, u + 1.5, 0, H, 26, 29, metal); }
+    for (let i = 0; i < n; i++) bays.push({ w, u0:u0 + i * step + 1.6, u1:u0 + (i + 1) * step - 1.6, used:'' });
+  }
+
+  // 상품을 빈 자리에 차례로 넣는다. U 위, M 가운데, L 아래
+  let left = 0, island = 0;
+  const freeX = W - (len.왼쪽 ? DEPTH : 0) - (len.오른쪽 ? DEPTH : 0), freeZ = Z - (len.뒤쪽 ? DEPTH : 0) - (len.앞쪽 ? DEPTH : 0);
+  for (const [name] of ALL) for (let k = Math.floor(num(s.q[name])); k > 0; k--) {
+    if (name.startsWith('아일랜드')) {
+      if (island || freeX < 100 || freeZ < 60) { left += k; break; }
+      island = 1;
+      const cx = (len.왼쪽 ? DEPTH : 0) + freeX / 2, cz = (len.뒤쪽 ? DEPTH : 0) + freeZ / 2;
+      box([cx - 40, 0, cz - 20], [cx + 40, 85, cz + 20], wood);
+      box([cx - 41, 85, cz - 21], [cx + 41, 88, cz + 21], '#ffffff');
+      continue;
+    }
+    const vanity = name.includes('거울+'), mirror = name.startsWith('전신거울'), codi = !vanity && name.includes('코디장');
+    const need = vanity || mirror || /^선반 \d|단 선반/.test(name) ? 'UML' : codi || /걸이/.test(name) ? 'M' : 'L';
+    const b = bays.find(b => ![...need].some(c => b.used.includes(c)));
+    if (!b) { left += k; break; }
+    b.used += need;
+    const mid = (b.u0 + b.u1) / 2, half = w => Math.min(w, b.u1 - b.u0) / 2;
+    const p = (hw, ...r) => put(b.w, mid - hw, mid + hw, ...r);
+    const drawers = (n, hw, y0, y1) => { for (let i = 0, h = (y1 - y0) / n; i < n; i++) { p(hw, y0 + i * h + .6, y0 + (i + 1) * h - .6, 2, 36, wood); p(6, y0 + (i + .5) * h - .8, y0 + (i + .5) * h + .8, 36, 37.5, dark); } };
+    if (mirror) p(half(40), 13, T - 4, 34, 37, name.includes('블랙') ? '#5b6670' : glass);
+    else if (vanity) {
+      b.desk = true;
+      p(half(56), 85, Math.min(160, T - 8), 2, 5, name.includes('블랙') ? '#5b6670' : glass);
+      if (name.includes('코디장')) drawers(1, half(56), 57, 72);
+    } else if (codi) drawers(1, half(60), M - 16, M);
+    else if (need === 'UML') {
+      const n = Number(name.match(/\d/)[0]);
+      if (name.includes('단 선반')) b.shelves = n, b.rodTop = name.includes('옷봉');
+      else b.long = n;
+    } else if (name.includes('가방')) for (let i = -1.5; i < 2; i++) put(b.w, mid + i * 9 - 1, mid + i * 9 + 1, M - 14, M, 32, 34, dark);
+    else if (name.includes('바지')) for (let i = -4; i < 5; i++) put(b.w, mid + i * 5 - .5, mid + i * 5 + .5, M - 14, M - 12.5, 4, 36, dark);
+    else if (name.includes('바구니')) p(half(56), 14, 34, 4, 36, '#c9ccd1');
+    else if (name.includes('선반')) p(half(999), M / 2 + 5, M / 2 + 7.5, 1, DEPTH - 1, wood);
+    else drawers(Number(name.match(/(\d)단/)?.[1] || 1), half(Number(name.match(/(\d)00/)?.[1] || 6) * 10), 13, Math.min(80, M - 18));
+  }
+
+  for (const b of bays) {
+    const shelf = y => put(b.w, b.u0, b.u1, y - 2.5, y, 1, DEPTH - 1, wood), rod = y => put(b.w, b.u0, b.u1, y - 1.2, y + 1.2, 19, 21.4, metal);
+    if (b.shelves) { // 옷봉이 있으면 맨 위 칸을 높게 비운다
+      const top = b.rodTop ? T * .6 : T, n = b.rodTop ? b.shelves - 1 : b.shelves;
+      for (let i = 0; i < n; i++) shelf(12.5 + (top - 12.5) * i / (n - 1));
+      if (b.rodTop) { shelf(T); rod(T - 8); }
+    } else if (b.long) {
+      for (let i = 0; i <= b.long; i++) shelf(12.5 + 30 * i);
+      shelf(T); rod(T - 8);
+    } else {
+      shelf(12.5); shelf(b.desk ? 75 : M); shelf(T);
+      if (!b.desk) rod(T - 8);
+      if (!b.used) rod(M - 8);
+    }
+    if (s.blind) put(b.w, b.u0, b.u1, T, T + 5, DEPTH - 6, DEPTH - 1, '#ffffff');
+  }
+  return { W, Z, H, boxes, tags, bays, left };
+}
+
+const HOME = { '1자':[.4,.25], '11자':[.3,.5], 'ㄱ자':[-.6,.4], 'ㄷ자':[.25,.55], 'ㅁ자':[.4,.95] };
+const cam = { yaw:0, pitch:0, zoom:1, type:'' };
+let gl, prog, plan, count = 0;
+
+function home3d() { [cam.yaw, cam.pitch] = HOME[s.type]; cam.zoom = 1; cam.type = s.type; }
+function initGl() {
+  gl = $('gl').getContext('webgl', { antialias:true });
+  if (!gl) return;
+  prog = gl.createProgram();
+  for (const [type, src] of [[gl.VERTEX_SHADER, `
+    attribute vec3 pos, col; uniform vec3 mid; uniform vec4 rot; uniform vec4 lens; varying vec3 c;
+    void main() {
+      vec3 p = pos - mid;
+      p = vec3(p.x * rot.x - p.z * rot.y, p.y, p.x * rot.y + p.z * rot.x);
+      p = vec3(p.x, p.y * rot.z - p.z * rot.w, p.y * rot.w + p.z * rot.z - lens.z);
+      float n = lens.z * .05, f = lens.z * 3.;
+      gl_Position = vec4(p.x * lens.x, p.y * lens.y, (p.z * (f + n) + 2. * f * n) / (n - f), -p.z);
+      c = col;
+    }`], [gl.FRAGMENT_SHADER, 'precision mediump float; varying vec3 c; void main() { gl_FragColor = vec4(c, 1.); }']]) {
+    const sh = gl.createShader(type);
+    gl.shaderSource(sh, src); gl.compileShader(sh); gl.attachShader(prog, sh);
+  }
+  gl.linkProgram(prog); gl.useProgram(prog);
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+  ['pos', 'col'].forEach((n, i) => { const l = gl.getAttribLocation(prog, n); gl.enableVertexAttribArray(l); gl.vertexAttribPointer(l, 3, gl.FLOAT, false, 24, i * 12); });
+  gl.enable(gl.DEPTH_TEST); gl.enable(gl.CULL_FACE);
+  gl.clearColor(.914, .929, .941, 1);
+}
+function load3d() {
+  const v = [], LIGHT = [.8, .8, .62, 1, .91, .91]; // 면 방향별 밝기: -x +x -y +y -z +z
+  for (const { a, b, c, face } of plan.boxes) {
+    const rgb = [1, 3, 5].map(i => parseInt(c.slice(i, i + 2), 16) / 255);
+    for (let f = 0; f < 6; f++) {
+      if (face !== undefined && face !== f) continue;
+      const ax = f >> 1, u = (ax + 1) % 3, w = (ax + 2) % 3;
+      const q = [[0,0],[1,0],[1,1],[0,1]].map(([i, j]) => { const p = []; p[ax] = f & 1 ? b[ax] : a[ax]; p[u] = i ? b[u] : a[u]; p[w] = j ? b[w] : a[w]; return p; });
+      for (const i of f & 1 ? [0,1,2,0,2,3] : [0,2,1,0,3,2]) v.push(...q[i], ...rgb.map(x => x * LIGHT[f]));
+    }
+  }
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(v), gl.DYNAMIC_DRAW);
+  count = v.length / 6;
+}
+function draw3d() {
+  if (!plan || !gl || gl.isContextLost()) return;
+  const el = $('gl'), w = el.clientWidth, h = el.clientHeight, dpr = Math.min(devicePixelRatio || 1, 2);
+  if (!w) return;
+  if (el.width !== Math.round(w * dpr) || el.height !== Math.round(h * dpr)) { el.width = Math.round(w * dpr); el.height = Math.round(h * dpr); }
+  gl.viewport(0, 0, el.width, el.height);
+  const { W, Z, H } = plan, mid = [W / 2, H / 2, Z / 2], F = 3.2;
+  const dist = Math.hypot(W, H, Z) / 2 * F * 1.08 * cam.zoom, k = F * Math.min(w, h);
+  const rot = [Math.cos(cam.yaw), Math.sin(cam.yaw), Math.cos(cam.pitch), Math.sin(cam.pitch)];
+  const U = n => gl.getUniformLocation(prog, n);
+  gl.uniform3fv(U('mid'), mid); gl.uniform4fv(U('rot'), rot); gl.uniform4f(U('lens'), k / w, k / h, dist, 0);
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  gl.drawArrays(gl.TRIANGLES, 0, count);
+  $('tags').innerHTML = plan.tags.map(({ p, text }) => { // 셰이더와 같은 계산으로 벽 이름 자리를 찾는다
+    const [x, y, z] = p.map((v, i) => v - mid[i]), x1 = x * rot[0] - z * rot[1], z1 = x * rot[1] + z * rot[0];
+    const y2 = y * rot[2] - z1 * rot[3], d = dist - (y * rot[3] + z1 * rot[2]);
+    return `<span style="left:${Math.min(w - 58, Math.max(58, w / 2 + x1 / d * k / 2))}px;top:${h / 2 - y2 / d * k / 2}px">${text}</span>`;
+  }).join('');
+}
+function update3d() {
+  plan = plan3d(s);
+  if (plan && !gl) initGl();
+  $('box3d').hidden = !plan || !gl;
+  $('empty3d').textContent = !plan ? '위에 벽 설치 길이를 넣으면 3D 그림이 나옵니다.' : gl ? '' : '이 기기의 브라우저는 3D 그림을 지원하지 않습니다.';
+  $('empty3d').hidden = !!(plan && gl);
+  if (!plan || !gl) return;
+  if (cam.type !== s.type) home3d();
+  $('note3d').textContent = `이해를 돕는 그림입니다. 칸 폭(${plan.bays.length}칸)과 상품 자리는 자동으로 정했고, 실제 배치는 시공팀 도안으로 확인하세요.`
+    + (s.type === '11자' ? ` 두 벽 사이는 ${GAP}cm로 가정했습니다.` : '') + (s.blind ? ' 블라인드는 말아 올린 모습입니다.' : '');
+  $('left3d').textContent = plan.left ? `자리가 모자라 그림에 못 넣은 상품이 ${plan.left}개 있습니다. 금액에는 들어 있습니다.` : '';
+  load3d(); draw3d();
+}
+{
+  const el = $('gl');
+  let drag;
+  const turn = (x, y) => { cam.yaw -= x; cam.pitch = Math.min(1.55, Math.max(0, cam.pitch + y)); draw3d(); };
+  el.onpointerdown = e => { drag = [e.clientX, e.clientY]; el.setPointerCapture(e.pointerId); };
+  el.onpointermove = e => { if (drag) { turn((e.clientX - drag[0]) * .01, (e.clientY - drag[1]) * .01); drag = [e.clientX, e.clientY]; } };
+  el.onpointerup = el.onpointercancel = () => { drag = null; };
+  el.onkeydown = e => { const m = { ArrowLeft:[-.1,0], ArrowRight:[.1,0], ArrowUp:[0,-.1], ArrowDown:[0,.1] }[e.key]; if (m) { e.preventDefault(); turn(...m); } };
+  // 폰이 앱을 잠깐 내려 두면 그래픽 메모리가 비워질 수 있다
+  el.addEventListener('webglcontextlost', e => e.preventDefault());
+  el.addEventListener('webglcontextrestored', () => { initGl(); update3d(); });
+  addEventListener('resize', draw3d);
+  document.querySelector('.tools').onclick = e => {
+    const v = e.target.dataset.v;
+    if (v === 'in') cam.zoom = Math.max(.4, cam.zoom / 1.2);
+    else if (v === 'out') cam.zoom = Math.min(2, cam.zoom * 1.2);
+    else if (v === 'top') { cam.yaw = 0; cam.pitch = 1.55; }
+    else if (v === 'home') home3d();
+    draw3d();
+  };
+}
+
 let s = fresh();
 try { s = { ...s, ...JSON.parse(localStorage.getItem(KEY)) }; } catch {}
 
@@ -249,6 +458,7 @@ function update() {
     `예상 합계: ${won(c.total)}${c.unknown ? ` (가격 미확인 ${c.unknown}건 제외)` : ''}`].filter(Boolean).join('\n');
   $('sms').href = 'sms:01057154945?body=' + encodeURIComponent($('out').value);
   try { localStorage.setItem(KEY, JSON.stringify(s)); } catch {}
+  update3d();
 }
 
 document.addEventListener('input', e => {
@@ -293,6 +503,18 @@ if (location.hash === '#test') {
   T({ walls:{뒤쪽:310}, unit:7800, q:{'선반 2칸+긴 옷걸이 (B1·C1)':2,'5단 선반 (F2)':1} }, { total:341800, unknown:0 });
   T({ region:'인천', extra:true, blind:true, q:{'수납바구니 W600':1} }, { total:50000, unknown:2 });
   T({ walls:{뒤쪽:180}, unit:7800, q:{'코디장 (폭 60)':1,'5단 선반 (F2)':1} }, { qty:18, total:279400 });
+  // 3D: 모든 모양에서 상자가 방 안에 있고, 못 넣은 상품 수가 맞는지
+  const every = Object.fromEntries(ALL.map(o => [o[0], 1]));
+  for (const type in TYPES) for (const q of [{}, every]) {
+    const p = plan3d({ ...fresh(), type, ceil:235, blind:true, walls:{뒤쪽:260,앞쪽:200,왼쪽:270,오른쪽:211.5}, q });
+    for (const { a, b, face } of p.boxes) if (face === undefined && [p.W, p.H, p.Z].some((m, i) => !(a[i] >= -.01 && a[i] < b[i] && b[i] <= m + .01))) throw Error(`3D ${type} 상자가 방 밖: ${a} ~ ${b}`);
+  }
+  const P = o => plan3d({ ...fresh(), ...o });
+  const eq = (a, b) => { if (a !== b) throw Error(`3D: ${a} ≠ ${b}`); };
+  eq(P({}), null); eq(P({ walls:{뒤쪽:2600} }), null);
+  eq(P({ walls:{뒤쪽:240} }).bays.length, 3);
+  eq(P({ walls:{뒤쪽:240}, q:{'전신거울장':5} }).left, 2);
+  eq(P({ walls:{뒤쪽:240}, q:{'3단 서랍장':3,'가방걸이 (4개 1세트)':3} }).left, 0);
   document.title = '점검 통과';
 }
 </script>

@@ -1,5 +1,5 @@
 // 출처: [Claude]. 인터넷이 되면 최신 화면, 안 되면 저장된 화면.
-const CACHE = 'dressroom-v1.0.0';
+const CACHE = 'dressroom-v1.1.0';
 const FILES = ['./', 'index.html', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/maskable-512.png'];
 self.addEventListener('install', e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting())));
 // 같은 주소에 다른 앱도 있으므로 이 앱 캐시만 지운다.
