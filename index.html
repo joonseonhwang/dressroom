@@ -152,7 +152,7 @@ textarea#out{height:300px;font-size:14px}
 <li>도안을 받아 고칠 곳을 협의합니다. 기본 선반은 맨 위·중간·맨 아래 3개이고, 더 넣으면 추가 비용이 듭니다.</li>
 <li>시공 날짜를 정합니다. 영업일로 수도권 7~10일, 지방은 최대 20일쯤 걸립니다.</li>
 </ol>
-<p class="hint">버전 1.1.0 · 개인이 만든 계산기로 판매자 공식 앱이 아닙니다.</p>
+<p class="hint">버전 1.2.0 · 개인이 만든 계산기로 판매자 공식 앱이 아닙니다.</p>
 </section>
 </main>
 <div id="bar"><div><span id="barQty"></span><a href="#sec3d">3D</a><b id="barSum"></b></div></div>
@@ -309,45 +309,134 @@ function plan3d(s) {
 
 const HOME = { '1자':[.4,.25], '11자':[.3,.5], 'ㄱ자':[-.6,.4], 'ㄷ자':[.25,.55], 'ㅁ자':[.4,.95] };
 const cam = { yaw:0, pitch:0, zoom:1, type:'' };
-let gl, prog, plan, count = 0;
+// 재질: 1 나뭇결, 2 금속, 3 거울, 4 마루. 나머지는 무광 단색
+const MAT = { [SHELF.내추럴]:1, [SHELF.월넛]:1, [POLE.실버]:2, [POLE.골드]:2, '#b9d6e6':3, '#5b6670':3, '#cfc8bd':4 };
+const SHADOW = 1024; // 그림자 지도 한 변(픽셀)
+let gl, prog, shadowProg, shadowFb, plan, count = 0;
 
 function home3d() { [cam.yaw, cam.pitch] = HOME[s.type]; cam.zoom = 1; cam.type = s.type; }
+function makeProg(vs, fs) {
+  const p = gl.createProgram();
+  for (const [type, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, 'precision highp float;' + fs]]) {
+    const sh = gl.createShader(type);
+    gl.shaderSource(sh, src); gl.compileShader(sh); gl.attachShader(p, sh);
+  }
+  ['pos', 'col', 'nrm', 'tex', 'mat'].forEach((n, i) => gl.bindAttribLocation(p, i, n));
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS) && !gl.isContextLost()) throw Error(gl.getProgramInfoLog(p));
+  return p;
+}
 function initGl() {
   gl = $('gl').getContext('webgl', { antialias:true });
   if (!gl) return;
-  prog = gl.createProgram();
-  for (const [type, src] of [[gl.VERTEX_SHADER, `
-    attribute vec3 pos, col; uniform vec3 mid; uniform vec4 rot; uniform vec4 lens; varying vec3 c;
+  prog = makeProg(`
+    attribute vec3 pos, col, nrm, tex; attribute float mat; uniform vec3 mid; uniform vec4 rot; uniform vec4 lens;
+    varying vec3 c, wp, n, g; varying float m;
     void main() {
       vec3 p = pos - mid;
       p = vec3(p.x * rot.x - p.z * rot.y, p.y, p.x * rot.y + p.z * rot.x);
       p = vec3(p.x, p.y * rot.z - p.z * rot.w, p.y * rot.w + p.z * rot.z - lens.z);
-      float n = lens.z * .05, f = lens.z * 3.;
-      gl_Position = vec4(p.x * lens.x, p.y * lens.y, (p.z * (f + n) + 2. * f * n) / (n - f), -p.z);
-      c = col;
-    }`], [gl.FRAGMENT_SHADER, 'precision mediump float; varying vec3 c; void main() { gl_FragColor = vec4(c, 1.); }']]) {
-    const sh = gl.createShader(type);
-    gl.shaderSource(sh, src); gl.compileShader(sh); gl.attachShader(prog, sh);
-  }
-  gl.linkProgram(prog); gl.useProgram(prog);
+      float near = lens.z * .05, far = lens.z * 3.;
+      gl_Position = vec4(p.x * lens.x, p.y * lens.y, (p.z * (far + near) + 2. * far * near) / (near - far), -p.z);
+      c = col; wp = pos; n = nrm; g = tex; m = mat;
+    }`, `
+    varying vec3 c, wp, n, g; varying float m;
+    uniform vec3 lamp, eye; uniform vec2 spread; uniform vec4 edge; uniform sampler2D shade;
+    float hash(vec3 p) { p = fract(p * .1031); p += dot(p, p.zyx + 31.32); return fract((p.x + p.y) * p.z); }
+    float noise(vec3 p) {
+      vec3 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f);
+      vec2 e = vec2(0, 1);
+      return mix(mix(mix(hash(i), hash(i + e.yxx), f.x), mix(hash(i + e.xyx), hash(i + e.yyx), f.x), f.y),
+                 mix(mix(hash(i + e.xxy), hash(i + e.yxy), f.x), mix(hash(i + e.xyy), hash(i + e.yyy), f.x), f.y), f.z);
+    }
+    float light(vec3 p) { // 같은 면 위 둘레 49곳(14cm)을 살펴 그림자 가장자리를 부드럽게
+      float sum = 0.;
+      for (int i = -3; i <= 3; i++) for (int j = -3; j <= 3; j++) {
+        vec3 q = p + (n.yzx * float(i) + n.zxy * float(j)) * 2.;
+        vec2 h = texture2D(shade, (q.xz - lamp.xz) * spread / (lamp.y - q.y) * .5 + .5).rg;
+        sum += step((h.r + h.g / 255.) * lamp.y, q.y + 1.5);
+      }
+      return sum / 49.;
+    }
+    void main() {
+      vec3 base = c, L = normalize(lamp - wp), V = normalize(eye - wp), R = reflect(-V, n);
+      if (m > .5 && m < 1.5) { // 나뭇결: 긴 방향으로 늘인 무늬
+        float w = noise(vec3(g.xy * .12, g.z * .012));
+        float ring = .5 + .5 * sin((g.x + g.y) * .9 + w * 14.);
+        base *= .86 + .13 * ring + .12 * noise(vec3(g.xy * .9, g.z * .05));
+      } else if (m > 3.5) { // 마루: 폭 14cm 널
+        float s = g.x + g.y, k = floor(s / 14.), x = fract(s / 14.) * 14.;
+        base *= (.93 + .07 * hash(vec3(k, 3., 7.)) + .06 * noise(vec3(s * .5, k, g.z * .03))) * (1. - .16 * (1. - smoothstep(.2, 1., min(x, 14. - x))));
+      }
+      vec4 far = vec4(wp.x - edge.x, edge.y - wp.x, wp.z - edge.z, edge.w - wp.z);
+      vec4 ao = mix(vec4(.8), vec4(1.), smoothstep(0., 45., far));
+      ao = mix(ao, vec4(1.), abs(n.xxzz)); // 벽 자신은 빼고 맞닿은 면만 어둡게
+      float corner = ao.x * ao.y * ao.z * ao.w * mix(mix(.8, 1., smoothstep(0., 30., wp.y)), 1., abs(n.y));
+      float lit = max(dot(n, L), 0.);
+      if (lit > 0.) lit *= light(wp + n * 1.8);
+      vec3 amb = vec3(.71 + .02 * n.y - .06 * abs(n.x)) * corner;
+      vec3 o = base * (amb + .3 * sqrt(lit));
+      float hot = max(dot(R, L), 0.) * step(.001, lit);
+      vec3 room = mix(vec3(.5, .48, .46), vec3(1.), smoothstep(-.5, .7, R.y)); // 비치는 방: 아래는 바닥, 위는 천장
+      if (m > 1.5 && m < 2.5) o = o * .55 + base * room * .5 + .35 * pow(hot, 30.);
+      else if (m > 2.5 && m < 3.5) o = base * (.72 + .3 * room) + .06 * smoothstep(.0, .02, sin((wp.x + wp.y + wp.z) * .06) - .75);
+      else o += .05 * pow(hot, 20.);
+      gl_FragColor = vec4(o, 1.);
+    }`);
+  // 등에서 내려다본 높이를 그림으로 저장한다(그림자 지도)
+  shadowProg = makeProg(`
+    attribute vec3 pos; uniform vec3 lamp; uniform vec2 spread; uniform float near; uniform vec2 shift; varying float y;
+    void main() {
+      float w = lamp.y - pos.y, far = lamp.y + 2.;
+      gl_Position = vec4((pos.xz + shift - lamp.xz) * spread, (w * (far + near) - 2. * far * near) / (far - near), w);
+      y = max(pos.y, 0.) / lamp.y;
+    }`, 'varying float y; void main() { float v = y * 255.; gl_FragColor = vec4(floor(v) / 255., fract(v), 0., 1.); }');
+  gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, SHADOW, SHADOW, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+  for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.NEAREST], [gl.TEXTURE_MAG_FILTER, gl.NEAREST], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+  shadowFb = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, shadowFb);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, gl.getParameter(gl.TEXTURE_BINDING_2D), 0);
+  gl.bindRenderbuffer(gl.RENDERBUFFER, gl.createRenderbuffer());
+  gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT16, SHADOW, SHADOW);
+  gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, gl.getParameter(gl.RENDERBUFFER_BINDING));
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
-  ['pos', 'col'].forEach((n, i) => { const l = gl.getAttribLocation(prog, n); gl.enableVertexAttribArray(l); gl.vertexAttribPointer(l, 3, gl.FLOAT, false, 24, i * 12); });
-  gl.enable(gl.DEPTH_TEST); gl.enable(gl.CULL_FACE);
-  gl.clearColor(.914, .929, .941, 1);
+  [3, 3, 3, 3, 1].forEach((n, i) => { gl.enableVertexAttribArray(i); gl.vertexAttribPointer(i, n, gl.FLOAT, false, 52, i * 12); });
+  gl.enable(gl.DEPTH_TEST);
 }
 function load3d() {
-  const v = [], LIGHT = [.8, .8, .62, 1, .91, .91]; // 면 방향별 밝기: -x +x -y +y -z +z
-  for (const { a, b, c, face } of plan.boxes) {
+  const v = [];
+  plan.boxes.forEach(({ a, b, c, face }, id) => {
+    const size = b.map((x, i) => x - a[i]), long = size.indexOf(Math.max(...size)); // 나뭇결은 긴 쪽을 따라간다
     const rgb = [1, 3, 5].map(i => parseInt(c.slice(i, i + 2), 16) / 255);
     for (let f = 0; f < 6; f++) {
       if (face !== undefined && face !== f) continue;
       const ax = f >> 1, u = (ax + 1) % 3, w = (ax + 2) % 3;
       const q = [[0,0],[1,0],[1,1],[0,1]].map(([i, j]) => { const p = []; p[ax] = f & 1 ? b[ax] : a[ax]; p[u] = i ? b[u] : a[u]; p[w] = j ? b[w] : a[w]; return p; });
-      for (const i of f & 1 ? [0,1,2,0,2,3] : [0,2,1,0,3,2]) v.push(...q[i], ...rgb.map(x => x * LIGHT[f]));
+      for (const i of f & 1 ? [0,1,2,0,2,3] : [0,2,1,0,3,2]) {
+        const p = q[i], n = [0, 0, 0];
+        n[ax] = f & 1 ? 1 : -1;
+        v.push(...p, ...rgb, ...n, p[(long + 1) % 3] + id * 7 % 90, p[(long + 2) % 3], p[long] + id * 37 % 500, MAT[c] || 0);
+      }
     }
-  }
+  });
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(v), gl.DYNAMIC_DRAW);
-  count = v.length / 6;
+  count = v.length / 13;
+  // 등은 방 한가운데, 천장보다 높은 곳에 있다고 본다. 치수가 바뀔 때만 그림자 지도를 다시 그린다
+  const { W, Z, H } = plan, up = Math.max(W, Z) * .4;
+  plan.lamp = [W / 2, H + up, Z / 2]; plan.spread = [up / W * 1.96, up / Z * 1.96];
+  gl.useProgram(shadowProg);
+  const U = n => gl.getUniformLocation(shadowProg, n);
+  gl.uniform3fv(U('lamp'), plan.lamp); gl.uniform2fv(U('spread'), plan.spread); gl.uniform1f(U('near'), up * .9);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, shadowFb);
+  gl.viewport(0, 0, SHADOW, SHADOW);
+  gl.disable(gl.CULL_FACE); gl.clearColor(0, 0, 0, 1);
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  // 네 방향으로 1.7cm씩 밀어 겹쳐 그려, 선반 사이 3.2cm 틈으로 빛이 새는 줄무늬를 막는다
+  for (const x of [-1.7, 1.7]) for (const z of [-1.7, 1.7]) { gl.uniform2f(U('shift'), x, z); gl.drawArrays(gl.TRIANGLES, 0, count); }
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.enable(gl.CULL_FACE); gl.clearColor(.914, .929, .941, 1);
 }
 function draw3d() {
   if (!plan || !gl || gl.isContextLost()) return;
@@ -358,7 +447,11 @@ function draw3d() {
   const { W, Z, H } = plan, mid = [W / 2, H / 2, Z / 2], F = 3.2;
   const dist = Math.hypot(W, H, Z) / 2 * F * 1.08 * cam.zoom, k = F * Math.min(w, h);
   const rot = [Math.cos(cam.yaw), Math.sin(cam.yaw), Math.cos(cam.pitch), Math.sin(cam.pitch)];
-  const U = n => gl.getUniformLocation(prog, n);
+  gl.useProgram(prog);
+  const U = n => gl.getUniformLocation(prog, n), has = w => plan.tags.some(t => t.text.startsWith(w));
+  gl.uniform3fv(U('lamp'), plan.lamp); gl.uniform2fv(U('spread'), plan.spread);
+  gl.uniform3f(U('eye'), mid[0] + rot[1] * rot[2] * dist, mid[1] + rot[3] * dist, mid[2] + rot[0] * rot[2] * dist);
+  gl.uniform4f(U('edge'), has('왼쪽') ? 0 : -999, has('오른쪽') ? W : 1999, has('뒤쪽') ? 0 : -999, has('앞쪽') ? Z : 1999);
   gl.uniform3fv(U('mid'), mid); gl.uniform4fv(U('rot'), rot); gl.uniform4f(U('lens'), k / w, k / h, dist, 0);
   gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
   gl.drawArrays(gl.TRIANGLES, 0, count);
